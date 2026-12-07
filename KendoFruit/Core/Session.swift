@@ -34,42 +34,58 @@ nonisolated struct SpawnRequest: Sendable, Equatable {
     let jitter: SIMD2<Float>
     /// Rotation about the player's forward axis, radians.
     let roll: Float
+    var isBomb = false
+    var lane = Lane.middle
 }
 
-/// Decides which fruit flies next, from where, and when.
+/// Decides what flies next, from where, and when.
 nonisolated struct FruitSpawner: Sendable {
-    static let interval: Float = 1.9
     static let firstDelay: Float = 0.8
-    static let maxAlive = 2
     static let maximumJitter: Float = 0.06
 
+    let level: Level
     let rng: SeededRandom
     let countdown: Float
+    let lastWasBomb: Bool
+    let lastLane: Lane
 
-    init(seed: UInt64) {
-        self.init(rng: SeededRandom(seed: seed), countdown: Self.firstDelay)
+    init(seed: UInt64, level: Level = .medium) {
+        self.init(level: level, rng: SeededRandom(seed: seed), countdown: Self.firstDelay, lastWasBomb: false,
+                  lastLane: .middle)
     }
 
-    private init(rng: SeededRandom, countdown: Float) {
+    private init(level: Level, rng: SeededRandom, countdown: Float, lastWasBomb: Bool, lastLane: Lane) {
+        self.level = level
         self.rng = rng
         self.countdown = countdown
+        self.lastWasBomb = lastWasBomb
+        self.lastLane = lastLane
     }
 
     func advanced(by dt: Float, aliveCount: Int) -> (FruitSpawner, SpawnRequest?) {
         let remaining = countdown - dt
-        guard remaining <= 0 else { return (FruitSpawner(rng: rng, countdown: remaining), nil) }
-        // Hold the next fruit until one is gone.
-        guard aliveCount < Self.maxAlive else { return (FruitSpawner(rng: rng, countdown: 0), nil) }
+        // Hold the next throw until there is room for it.
+        guard remaining <= 0, aliveCount < level.maxAlive else {
+            return (FruitSpawner(level: level, rng: rng, countdown: max(remaining, 0), lastWasBomb: lastWasBomb,
+                                 lastLane: lastLane), nil)
+        }
         var generator = rng
-        let request = Self.makeRequest(using: &generator)
-        return (FruitSpawner(rng: generator, countdown: Self.interval), request)
+        let request = makeRequest(using: &generator)
+        return (FruitSpawner(level: level, rng: generator, countdown: level.spawnInterval,
+                             lastWasBomb: request.isBomb, lastLane: request.lane), request)
     }
 
-    private static func makeRequest(using rng: inout SeededRandom) -> SpawnRequest {
+    private func makeRequest(using rng: inout SeededRandom) -> SpawnRequest {
         let kind = FruitKind.allCases[Int(rng.next() % UInt64(FruitKind.allCases.count))]
         let zone = StrikeZone.allCases[Int(rng.next() % UInt64(StrikeZone.allCases.count))]
-        let jitter = SIMD2(rng.range(-maximumJitter, maximumJitter), rng.range(-maximumJitter, maximumJitter))
-        return SpawnRequest(kind: kind, zone: zone, jitter: jitter, roll: rng.range(-0.4, 0.4))
+        let limit = Self.maximumJitter
+        let jitter = SIMD2(rng.range(-limit, limit), rng.range(-limit, limit))
+        let roll = rng.range(-0.4, 0.4)
+        let isBomb = rng.range(0, 1) < level.bombChance && !lastWasBomb
+        // Only side levels draw a lane, so the other levels' throws are unchanged.
+        let choices = lastLane.neighbours
+        let lane = level.usesSides ? choices[Int(rng.next() % UInt64(choices.count))] : .middle
+        return SpawnRequest(kind: kind, zone: zone, jitter: jitter, roll: roll, isBomb: isBomb, lane: lane)
     }
 }
 

@@ -5,16 +5,18 @@ struct HUDClock: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Group {
-            switch model.status.phase {
-            case let .round(secondsLeft): Text(HUDText.clock(seconds: secondsLeft))
-            case .practice: Text("FREE PRACTICE")
-            case .finished: Text("TIME")
-            default: EmptyView()
-            }
+        switch model.status.phase {
+        case let .round(secondsLeft): sign(HUDText.clock(seconds: secondsLeft))
+        case .practice: sign("FREE PRACTICE")
+        default: EmptyView()
         }
-        .font(.system(size: 72, weight: .light).monospacedDigit())
-        .hudStyle()
+    }
+
+    private func sign(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 72, weight: .light).monospacedDigit())
+            .hudBoard()
+            .hudStyle()
     }
 }
 
@@ -39,9 +41,13 @@ struct HUDStats: View {
             }
             stat("SCORE", symbol: "star", value: board.score)
             stat("CUTS", symbol: "scissors", value: board.cuts)
-            stat("MISSES", symbol: "xmark.circle", value: board.misses)
+            HStack(alignment: .top, spacing: 40) {
+                stat("MISSES", symbol: "xmark.circle", value: board.misses)
+                stat("BOMBS", symbol: "burst", value: board.bombs)
+            }
         }
         .frame(width: 380, alignment: .leading)
+        .hudBoard()
         .hudStyle()
     }
 
@@ -68,10 +74,18 @@ struct HUDStats: View {
 }
 
 private extension View {
+    /// A see-through slate board, so the text reads against any wall or sky.
+    func hudBoard() -> some View {
+        padding(.horizontal, 28)
+            .padding(.vertical, 18)
+            .background(SkyStyle.slate.opacity(0.6), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+    }
+
     /// White with a soft shadow, so it stays readable against a bright room. Never takes taps.
     func hudStyle() -> some View {
         foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.55), radius: 5, y: 1)
+            .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+            .shadow(color: .black.opacity(0.5), radius: 8)
             .allowsHitTesting(false)
     }
 }

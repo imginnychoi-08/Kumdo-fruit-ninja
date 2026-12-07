@@ -8,8 +8,10 @@ nonisolated enum StrikeZone: String, Sendable, CaseIterable {
     static let handsForward: Float = 0.35
     /// The part of the stick that should meet the fruit, as a share of its reach.
     static let strikingPart: Float = 0.7
-    static let strikeDistanceRange: ClosedRange<Float> = 0.75...1.3
-    static let launchDistance: Float = 2.6
+    /// Extra distance so you extend your arms to strike, as in kendo.
+    static let reachOut: Float = 0.25
+    static let strikeDistanceRange: ClosedRange<Float> = 1.0...1.55
+    static let launchDistance: Float = 2.85
 
     var title: String {
         switch self {
@@ -30,7 +32,7 @@ nonisolated enum StrikeZone: String, Sendable, CaseIterable {
 
     /// Where to cut it (+X right, +Y up from head height, -Z forward): within reach of your stick.
     func strikeOffset(reach: Float) -> SIMD3<Float> {
-        let distance = Self.handsForward + reach * Self.strikingPart
+        let distance = Self.handsForward + Self.reachOut + reach * Self.strikingPart
         let range = Self.strikeDistanceRange
         return [level.x, level.y, -min(max(distance, range.lowerBound), range.upperBound)]
     }

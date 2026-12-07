@@ -48,13 +48,34 @@ nonisolated struct HandPoints: Sendable, Equatable {
     let indexKnuckle: SIMD3<Float>
     let littleKnuckle: SIMD3<Float>
     let indexTip: SIMD3<Float>
+    /// The hand's rotation as ARKit tracks it. Far steadier than anything worked out from the
+    /// knuckles, which are close together and often hidden behind the stick.
+    var orientation: simd_quatf? = nil
+    var thumbTip: SIMD3<Float>? = nil
+
+    /// Where thumb and index pinch, or nil if they are apart. A held pinch tolerates a wider gap,
+    /// so tracking jitter doesn't drop it.
+    func pinch(holding: Bool) -> SIMD3<Float>? {
+        guard let thumbTip, simd_distance(thumbTip, indexTip) <= (holding ? 0.04 : 0.02) else { return nil }
+        return (thumbTip + indexTip) / 2
+    }
 
     /// Roughly the middle of the palm, where a gripped stick passes through.
     var gripCenter: SIMD3<Float> { (wrist + indexKnuckle + littleKnuckle) / 3 }
 
-    /// A rigid frame fixed to the gripping hand, built only from joint positions so it does not
-    /// depend on ARKit's joint-axis conventions. Nil when the joints collapse onto each other.
+    /// A rigid frame fixed to the gripping hand: it turns with the hand's tracked rotation, or,
+    /// without one, with the joint positions. The calibration is stored in this frame, so the
+    /// direction of ARKit's own axes does not matter.
     var gripFrame: simd_float4x4? {
+        guard let orientation else { return knuckleFrame }
+        var frame = simd_float4x4(orientation)
+        frame.columns.3 = SIMD4(gripCenter, 1)
+        return frame
+    }
+
+    /// Built from joint positions alone: x runs across the knuckles, y from the wrist to them.
+    /// Nil when the joints collapse onto each other.
+    var knuckleFrame: simd_float4x4? {
         let across = indexKnuckle - littleKnuckle
         let forward = (indexKnuckle + littleKnuckle) * 0.5 - wrist
         guard simd_length(across) > 1e-4 else { return nil }
@@ -75,14 +96,6 @@ nonisolated enum CalibrationError: Error, Equatable {
     case offHand
     case tooShort(Float)
     case tooLong(Float)
-    /// The tip is not on the dot, or both hands are not on the handle.
-    case tipNotOnTarget
-}
-
-/// The stick as seen by both hands together, in the frame of `TwoHandFrame`.
-nonisolated struct TwoHandGrip: Sendable, Equatable {
-    let hilt: SIMD3<Float>
-    let direction: SIMD3<Float>
 }
 
 /// The dots you rest the tip on, spread across left/right, high/low and near/far.
@@ -114,28 +127,9 @@ nonisolated enum AngleCheckpoint: CaseIterable, Sendable {
     }
 }
 
-/// What one checkpoint says about where the stick is, relative to both hands and to the lead hand.
-nonisolated struct AngleSample: Sendable, Equatable {
-    let hiltInHands: SIMD3<Float>
-    let tipInHands: SIMD3<Float>
-    let tipInGrip: SIMD3<Float>
-}
-
-/// A frame that turns with the line from the rear hand to the lead hand. The lead hand only fixes
-/// the roll about that line, so turning the wrist barely moves the blade.
-nonisolated enum TwoHandFrame {
-    static func make(lead: HandPoints, rear: HandPoints) -> simd_float4x4? {
-        let axis = lead.gripCenter - rear.gripCenter
-        let spacing = simd_length(axis)
-        guard spacing >= BladeSolver.minimumHandSpacing, spacing <= BladeSolver.maximumHandSpacing,
-              let grip = lead.gripFrame else { return nil }
-        let x = axis / spacing
-        let up = SIMD3(grip.columns.1.x, grip.columns.1.y, grip.columns.1.z)
-        let projected = up - simd_dot(up, x) * x
-        guard simd_length(projected) > 0.1 else { return nil }
-        let y = simd_normalize(projected)
-        return simd_float4x4(SIMD4(x, 0), SIMD4(y, 0), SIMD4(simd_cross(x, y), 0), SIMD4(lead.gripCenter, 1))
-    }
+/// Whether the tip could be resting on a dot, and if not, why.
+nonisolated enum DotFit: Sendable, Equatable {
+    case onDot, tooClose, tooFar, offLine
 }
 
 /// What the game knows about the stick in your hands.
@@ -144,8 +138,6 @@ nonisolated struct StickModel: Sendable, Equatable {
     static let reachRange: ClosedRange<Float> = 0.3...1.6
     /// A size-39 shinai is about 1.18 m; the lead hand grips about 0.9 m from the tip.
     static let standard = StickModel(reach: 0.9, hiltInGrip: nil, tipInGrip: nil)
-    /// How far the hand-to-dot distance may differ from the stick's length.
-    static let targetTolerance: Float = 0.1
     /// The handle and tip touches must be at least this far apart to give a trustworthy angle.
     static let minimumTouchSpacing: Float = 0.35
     /// How far the middle touch may sit off the fitted line.
@@ -159,8 +151,6 @@ nonisolated struct StickModel: Sendable, Equatable {
     /// Known only after calibration; the blade then follows the lead hand.
     let hiltInGrip: SIMD3<Float>?
     let tipInGrip: SIMD3<Float>?
-    /// Set by the second calibration, in your playing grip.
-    var twoHand: TwoHandGrip? = nil
     /// How far the handle runs back past the lead hand, if measured.
     var handleLength: Float? = nil
 
@@ -199,54 +189,92 @@ nonisolated struct StickModel: Sendable, Equatable {
                           handleLength: max(simd_dot(hilt - handle, direction), 0))
     }
 
-    /// Whether the tip could be resting on `target` with both hands on the handle.
-    func canRefine(lead: HandPoints, rear: HandPoints, target: SIMD3<Float>) -> Bool {
-        guard let hiltInGrip, let grip = lead.gripFrame,
-              TwoHandFrame.make(lead: lead, rear: rear) != nil else { return false }
-        let hilt = grip * SIMD4(hiltInGrip, 1)
-        return abs(simd_distance(SIMD3(hilt.x, hilt.y, hilt.z), target) - reach) <= Self.targetTolerance
+    /// How far the hand-to-dot distance may differ from the stick's length.
+    static let dotDistanceTolerance: Float = 0.1
+    /// How far the virtual tip may be from a dot the real tip is on: the error being corrected.
+    static let dotAimTolerance: Float = 0.25
+
+    func fit(lead: HandPoints, at dot: SIMD3<Float>) -> DotFit {
+        guard let pose = BladeSolver.solve(lead: lead, rear: nil, stick: self) else { return .offLine }
+        let excess = simd_distance(pose.hilt, dot) - reach
+        if excess < -Self.dotDistanceTolerance { return .tooClose }
+        if excess > Self.dotDistanceTolerance { return .tooFar }
+        return simd_distance(pose.tip, dot) <= Self.dotAimTolerance ? .onDot : .offLine
     }
 
-    /// One checkpoint: you hold the stick in your playing grip with its tip on `target`.
-    func sample(lead: HandPoints, rear: HandPoints,
-                target: SIMD3<Float>) throws(CalibrationError) -> AngleSample {
-        guard canRefine(lead: lead, rear: rear, target: target), let hiltInGrip, let grip = lead.gripFrame,
-              let frame = TwoHandFrame.make(lead: lead, rear: rear) else { throw .tipNotOnTarget }
-        let hilt = grip * SIMD4(hiltInGrip, 1)
-        return AngleSample(hiltInHands: Self.local(SIMD3(hilt.x, hilt.y, hilt.z), in: frame),
-                           tipInHands: Self.local(target, in: frame),
-                           tipInGrip: Self.local(target, in: grip))
+    /// The stick's direction in the grip frame if its tip is on `dot`.
+    func aim(lead: HandPoints, at dot: SIMD3<Float>) -> SIMD3<Float>? {
+        guard let hiltInGrip, let grip = lead.gripFrame else { return nil }
+        let offset = Self.local(dot, in: grip) - hiltInGrip
+        return simd_length(offset) > 1e-4 ? simd_normalize(offset) : nil
     }
 
-    /// The stick with its angle averaged over the checkpoints, for both hands and for the
-    /// one-hand fallback.
-    func fitted(to samples: [AngleSample]) -> StickModel {
-        guard !samples.isEmpty, let hiltInGrip else { return self }
-        func mean(_ value: (AngleSample) -> SIMD3<Float>) -> SIMD3<Float> {
-            samples.reduce(SIMD3<Float>.zero) { $0 + value($1) } / Float(samples.count)
-        }
-        let hilt = mean(\.hiltInHands)
-        let direction = simd_normalize(mean(\.tipInHands) - hilt)
-        let oneHanded = simd_normalize(mean(\.tipInGrip) - hiltInGrip)
-        return StickModel(reach: reach, hiltInGrip: hiltInGrip, tipInGrip: hiltInGrip + oneHanded * reach,
-                          twoHand: TwoHandGrip(hilt: hilt, direction: direction),
+    /// The stick pointing along the average of the aims taken at the dots.
+    func fitted(to aims: [SIMD3<Float>]) -> StickModel {
+        let sum = aims.reduce(SIMD3<Float>.zero, +)
+        guard let hiltInGrip, simd_length(sum) > 1e-4 else { return self }
+        return StickModel(reach: reach, hiltInGrip: hiltInGrip, tipInGrip: hiltInGrip + simd_normalize(sum) * reach,
                           handleLength: handleLength)
     }
 
-    /// The largest angle between the fitted stick and any one checkpoint.
-    func spreadDegrees(of samples: [AngleSample]) -> Float {
-        guard let twoHand else { return 0 }
-        let angles = samples.map { sample in
-            let cosine = simd_dot(twoHand.direction, simd_normalize(sample.tipInHands - twoHand.hilt))
-            return acos(min(max(cosine, -1), 1)) * 180 / .pi
-        }
-        return angles.max() ?? 0
+    /// The same stick swung about the hand so the point at `grabbed` heads toward `point`
+    /// (both in the grip frame).
+    func pulled(from grabbed: SIMD3<Float>, to point: SIMD3<Float>) -> StickModel {
+        guard let hilt = hiltInGrip, let tip = tipInGrip,
+              simd_distance(grabbed, hilt) > 1e-4, simd_distance(point, hilt) > 1e-4 else { return self }
+        let turn = simd_quatf(from: simd_normalize(grabbed - hilt), to: simd_normalize(point - hilt))
+        return StickModel(reach: reach, hiltInGrip: hilt, tipInGrip: hilt + turn.act(tip - hilt),
+                          handleLength: handleLength)
     }
 
     /// The same stick with a manually set reach (clamped). Clears any calibration.
     func withReach(_ newReach: Float) -> StickModel {
         StickModel(reach: min(max(newReach, Self.reachRange.lowerBound), Self.reachRange.upperBound),
                    hiltInGrip: nil, tipInGrip: nil)
+    }
+}
+
+/// Dragging the virtual shinai onto the real one: pinch it, move, let go.
+nonisolated struct AnglePull: Sendable, Equatable {
+    /// How close to the shinai a pinch must start.
+    static let grabRadius: Float = 0.12
+    /// Nearer the hand than this, a small movement would swing the angle wildly.
+    static let minimumLeverage: Float = 0.2
+
+    private let wasPinching: Bool
+    /// The pinch point and the stick at the moment of grabbing.
+    private let grab: (point: SIMD3<Float>, stick: StickModel)?
+
+    init() {
+        self.init(wasPinching: false, grab: nil)
+    }
+
+    private init(wasPinching: Bool, grab: (point: SIMD3<Float>, stick: StickModel)?) {
+        self.wasPinching = wasPinching
+        self.grab = grab
+    }
+
+    var isHolding: Bool { grab != nil }
+
+    static func == (a: AnglePull, b: AnglePull) -> Bool {
+        a.wasPinching == b.wasPinching && a.grab?.point == b.grab?.point && a.grab?.stick == b.grab?.stick
+    }
+
+    /// One frame. `pinch` is in the grip frame, nil when not pinching.
+    func updated(pinch: SIMD3<Float>?, stick: StickModel) -> (pull: AnglePull, stick: StickModel) {
+        guard let pinch else { return (AnglePull(), stick) }
+        if let grab {
+            return (self, grab.stick.pulled(from: grab.point, to: pinch))
+        }
+        let isGrab = !wasPinching && Self.isOnShinai(pinch, stick: stick)
+        return (AnglePull(wasPinching: true, grab: isGrab ? (pinch, stick) : nil), stick)
+    }
+
+    private static func isOnShinai(_ point: SIMD3<Float>, stick: StickModel) -> Bool {
+        guard let hilt = stick.hiltInGrip, let tip = stick.tipInGrip else { return false }
+        let blade = BladePose(hilt: hilt, tip: tip)
+        let nearest = blade.point(at: blade.fraction(nearest: point))
+        return simd_distance(nearest, point) <= grabRadius && simd_distance(nearest, hilt) >= minimumLeverage
     }
 }
 
@@ -264,18 +292,9 @@ nonisolated enum BladeSolver {
         guard let lead else { return nil }
         // Calibration measured where the tip really is. The line through two palms only estimates
         // it (palms don't sit exactly on the handle, and the error grows along the stick).
-        if let rear, let pose = bothHands(lead: lead, rear: rear, stick: stick) { return pose }
         if let pose = calibrated(lead: lead, stick: stick) { return pose }
         guard let rear else { return nil }
         return twoHanded(lead: lead, rear: rear, reach: stick.reach)
-    }
-
-    private static func bothHands(lead: HandPoints, rear: HandPoints, stick: StickModel) -> BladePose? {
-        guard let grip = stick.twoHand, let frame = TwoHandFrame.make(lead: lead, rear: rear) else { return nil }
-        let hilt = frame * SIMD4(grip.hilt, 1)
-        let direction = frame * SIMD4(grip.direction, 0)
-        let start = SIMD3(hilt.x, hilt.y, hilt.z)
-        return BladePose(hilt: start, tip: start + SIMD3(direction.x, direction.y, direction.z) * stick.reach)
     }
 
     /// Uncalibrated, both hands on the handle: the stick runs from the rear grip through the lead grip.

@@ -2,7 +2,7 @@ import Foundation
 
 /// Every sound the dojo makes.
 nonisolated enum SoundEffect: CaseIterable, Sendable {
-    case launch, swing, slice, perfect, miss, beep, go, captured
+    case launch, swing, slice, perfect, miss, beep, go, captured, explosion
 }
 
 /// Synthesises the effects as mono samples, so the app ships no audio files.
@@ -28,6 +28,9 @@ nonisolated enum SoundSynth {
         case .miss: render(0.25) { t, p, _ in 0.5 * sine(150 - 60 * p, t) * decay(p, 3) }
         case .beep: render(0.12) { t, _, _ in 0.35 * sine(660, t) }
         case .go: render(0.3) { t, p, _ in 0.4 * sine(990, t) * decay(p, 2) }
+        case .explosion: render(0.7) { t, p, noise in
+            (0.9 * noise.low(0.12) + 0.6 * sine(70 - 30 * p, t)) * decay(p, 4)
+        }
         case .captured: render(0.18) { t, p, _ in 0.35 * sine(p < 0.5 ? 880 : 1320, t) }
         }
     }

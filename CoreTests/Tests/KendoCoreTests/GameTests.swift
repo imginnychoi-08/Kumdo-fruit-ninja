@@ -107,7 +107,7 @@ struct FruitSpawnerTests {
         var spawner = FruitSpawner(seed: seed)
         var result: [SpawnRequest] = []
         while result.count < count {
-            let (next, request) = spawner.advanced(by: FruitSpawner.interval, aliveCount: 0)
+            let (next, request) = spawner.advanced(by: Level.medium.spawnInterval, aliveCount: 0)
             spawner = next
             if let request { result.append(request) }
         }
@@ -123,7 +123,7 @@ struct FruitSpawnerTests {
 
     @Test("holds back while the limit of flying fruit is reached")
     func limit() {
-        let (_, blocked) = FruitSpawner(seed: 1).advanced(by: 10, aliveCount: FruitSpawner.maxAlive)
+        let (_, blocked) = FruitSpawner(seed: 1).advanced(by: 10, aliveCount: Level.medium.maxAlive)
         #expect(blocked == nil)
     }
 
@@ -164,7 +164,7 @@ struct FlightPathTests {
         let short = StrikeZone.men.strikeOffset(reach: 0.3).z
         let long = StrikeZone.men.strikeOffset(reach: 1.6).z
         #expect(long < short)
-        #expect(short <= -0.6 && long >= -1.3)
+        #expect(short <= -0.6 && long >= -1.55)
     }
 }
 
