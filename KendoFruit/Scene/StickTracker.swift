@@ -16,8 +16,9 @@ struct TrackedHands {
 final class StickTracker {
     private static let logger = Logger(subsystem: "org.nvot.kendofruit", category: "StickTracker")
     /// Ask ARKit where the hands will be slightly ahead of now, so the blade keeps up with fast
-    /// swings instead of trailing them. Tune on device: too high overshoots at the end of a cut.
-    static let predictionLookahead: TimeInterval = 0.035
+    /// swings instead of trailing them. Set from the panel: too high overshoots at the end of a cut.
+    static let defaultLookahead: TimeInterval = 0.05
+    var predictionLookahead = StickTracker.defaultLookahead
 
     // Fresh instances for every visit to the dojo: ARKit data providers can't be restarted
     // once their session has stopped.
@@ -72,7 +73,7 @@ final class StickTracker {
 
     func hands(lead: LeadHand) -> TrackedHands {
         guard let handProvider, handProvider.state == .running else { return .none }
-        let anchors = handProvider.handAnchors(at: CACurrentMediaTime() + Self.predictionLookahead)
+        let anchors = handProvider.handAnchors(at: CACurrentMediaTime() + predictionLookahead)
         let right = Self.points(from: anchors.rightHand)
         let left = Self.points(from: anchors.leftHand)
         return lead == .right ? TrackedHands(lead: right, rear: left) : TrackedHands(lead: left, rear: right)
