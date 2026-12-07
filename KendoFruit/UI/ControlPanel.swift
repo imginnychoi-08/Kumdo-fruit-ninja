@@ -90,6 +90,11 @@ struct ControlPanel: View {
             if model.status.stick.isCalibrated {
                 Toggle("Aim with both hands", isOn: $model.followBothHands)
             }
+            LabeledContent("Swing prediction",
+                           value: "\(Int(model.swingPredictionMilliseconds.rounded())) ms")
+            Slider(value: $model.swingPredictionMilliseconds, in: 0...100, step: 5) {
+                Text("Swing prediction")
+            } minimumValueLabel: { Text("0") } maximumValueLabel: { Text("100") }
             Toggle("Show shinai", isOn: $model.showBlade)
         }
     }
