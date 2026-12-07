@@ -35,6 +35,11 @@ struct ArenaFrame {
     /// Turns the panel (which faces +Z) back toward the player.
     static let panelTurn = simd_quatf(angle: .pi / 3, axis: [0, 1, 0])
 
+    static let clockOffset = SIMD3<Float>(0, 0.38, -1.8)
+    static let statsOffset = SIMD3<Float>(0.72, -0.05, -1.7)
+    static let statsTurn = simd_quatf(angle: -.pi / 8, axis: [0, 1, 0])
+    static let statsScale: Float = 1.25
+
     var yaw: simd_quatf { simd_quatf(angle: atan2(-forward.x, -forward.z), axis: [0, 1, 0]) }
 
     func world(_ offset: SIMD3<Float>) -> SIMD3<Float> {
@@ -76,6 +81,7 @@ final class DojoScene {
     /// Stays on the stick where the first calibration touch was.
     let nearMarker = DojoFactory.makeCalibrationMarker()
     var calibration = CalibrationState()
+    let angleGuide = DojoFactory.makeAngleGuide()
     let sounds = SoundPlayer()
     private var swing = SwingDetector()
     private let ring: ModelEntity?
@@ -84,6 +90,8 @@ final class DojoScene {
     private let countdownAnchor = Entity()
     private let panelAnchor = Entity()
     private var isPanelPlaced = false
+    private let clockAnchor = Entity()
+    private let statsAnchor = Entity()
     private var roundTimeLeft: Float = 0
     private var circle: PracticeCircle?
     private var safety: SafetyStatus = .safe
@@ -96,7 +104,7 @@ final class DojoScene {
         self.isDemo = isDemo
         ring = try? DojoFactory.makeRing(radius: PracticeCircle.defaultRadius)
         root.components.set(PhysicsSimulationComponent())
-        let fixtures = [shinai, calibrationMarker, nearMarker, DojoFactory.makeFloor(), countdownAnchor, panelAnchor, sounds.root]
+        let fixtures = [shinai, calibrationMarker, nearMarker, DojoFactory.makeFloor(), countdownAnchor, panelAnchor, clockAnchor, statsAnchor, angleGuide, sounds.root]
         for entity in fixtures + [ring].compactMap({ $0 }) {
             root.addChild(entity)
         }
@@ -115,6 +123,14 @@ final class DojoScene {
     func mountPanel(_ panel: Entity) {
         panelAnchor.children.removeAll()
         panelAnchor.addChild(panel)
+    }
+
+    /// Takes the in-view clock and stats; they are positioned with the play area.
+    func mountHUD(clock: Entity, stats: Entity) {
+        clockAnchor.children.removeAll()
+        clockAnchor.addChild(clock)
+        statsAnchor.children.removeAll()
+        statsAnchor.addChild(stats)
     }
 
     // MARK: - Commands from the control panel
@@ -248,6 +264,16 @@ final class DojoScene {
         arena = frame
         circle = PracticeCircle(center: frame.origin)
         placePanel(relativeTo: frame)
+        placeHUD(relativeTo: frame)
+    }
+
+    /// Fixed in the room, beyond the strike points and clear of the fruit's flight.
+    private func placeHUD(relativeTo frame: ArenaFrame) {
+        clockAnchor.position = frame.world(ArenaFrame.clockOffset)
+        clockAnchor.orientation = frame.yaw
+        statsAnchor.position = frame.world(ArenaFrame.statsOffset)
+        statsAnchor.orientation = frame.yaw * ArenaFrame.statsTurn
+        statsAnchor.scale = SIMD3(repeating: ArenaFrame.statsScale)
     }
 
     /// Keeps the countdown number in view, so you can see where the area will land.

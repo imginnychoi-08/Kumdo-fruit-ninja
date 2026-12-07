@@ -33,13 +33,15 @@ extension DojoScene {
             let ring = try DojoFactory.makeTimingRing(
                 radius: body.boundingRadius + 0.012, time: time,
                 lifetime: TimeInterval(path.duration + FlightPath.graceAfterStrike))
+            let trail = try DojoFactory.makeTrail(along: path, time: time)
             ring.position = path.strike
             ring.orientation = arena.yaw
             entity.position = path.start
             entity.orientation = arena.yaw * simd_quatf(angle: request.roll, axis: [0, 0, 1])
-            entity.components.set(FlightComponent(path: path, zone: request.zone, launchTime: time, ring: ring))
+            entity.components.set(FlightComponent(path: path, zone: request.zone, launchTime: time, ring: ring, trail: trail))
             root.addChild(entity)
             root.addChild(ring)
+            root.addChild(trail)
             sounds.play(.launch, at: path.start)
         } catch {
             Self.logger.error("Spawn failed: \(error.localizedDescription)")
@@ -52,8 +54,9 @@ extension DojoScene {
             guard let flight = entity.components[FlightComponent.self] else { continue }
             let elapsed = Float(time - flight.launchTime)
             guard !flight.path.hasPassed(at: elapsed) else {
-                showPopup("Missed", color: .systemRed, at: flight.path.strike)
+                showPopup("Missed", color: Theme.alert, at: flight.path.strike)
                 flight.ring.removeFromParent()
+                flight.trail.removeFromParent()
                 entity.removeFromParent()
                 recordMiss()
                 sounds.play(.miss, at: flight.path.strike)
@@ -103,6 +106,7 @@ extension DojoScene {
                 recordBonus(Self.pieceBonus)
             } else if let flight = entity.components[FlightComponent.self] {
                 flight.ring.removeFromParent()
+                flight.trail.removeFromParent()
                 score(target: target, flight: flight, at: hit.point, speed: speed, alignment: alignment)
             }
         }
@@ -151,9 +155,9 @@ extension DojoScene {
         record(cut)
         if timing == .perfect { sounds.play(.perfect, at: point) }
         let color: UIColor = switch timing {
-        case .perfect: .systemYellow
-        case .good: .systemGreen
-        case .early, .late: .white
+        case .perfect: Theme.accent
+        case .good: Theme.accent.withAlphaComponent(0.6)
+        case .early, .late: .darkGray
         }
         showPopup("\(timing.title) +\(points) \(flight.zone.title)", color: color, at: point)
     }

@@ -14,9 +14,13 @@ nonisolated enum SoundSynth {
     static func samples(for effect: SoundEffect) -> [Float] {
         switch effect {
         case .launch: render(0.12) { t, p, _ in 0.35 * sine(300 + 500 * p, t) * (1 - p) }
-        case .swing: render(0.22) { _, p, noise in 0.7 * noise.low(0.04 + 0.2 * bell(p)) * bell(p) }
-        case .slice: render(0.2) { t, p, noise in
-            (0.8 * noise.high(0.35) + 0.4 * sine(140, t)) * decay(p, 6)
+        // A light bamboo knock for a swing.
+        case .swing: render(0.09) { t, p, noise in
+            (0.25 * noise.high(0.5) * decay(p, 30) + 0.3 * sine(420, t)) * decay(p, 12)
+        }
+        // A chop: a sharp crack, then a short woody thud.
+        case .slice: render(0.16) { t, p, noise in
+            0.9 * noise.high(0.6) * decay(p, 28) + 0.7 * sine(180 - 70 * p, t) * decay(p, 11)
         }
         case .perfect: render(0.45) { t, p, _ in
             (0.3 * sine(1318, t) + 0.25 * sine(1976, t)) * decay(p, 4)

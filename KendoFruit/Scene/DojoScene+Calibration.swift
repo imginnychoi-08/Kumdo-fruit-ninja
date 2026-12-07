@@ -26,11 +26,11 @@ extension DojoScene {
     static let checkpointTolerance: Float = 0.12
 
     private var calibrationPrompt: String {
-        let hold = "and hold still until the yellow dot shrinks."
+        let hold = "and hold still until the purple dot shrinks."
         if calibration.target != nil {
             let all = AngleCheckpoint.allCases
             let index = min(calibration.samples.count, all.count - 1)
-            return "Step 4, dot \(index + 1) of \(all.count), \(all[index].title): with your two-handed grip, rest the tip of your real stick on the yellow dot, look so you can see both hands, \(hold)"
+            return "Step 4, dot \(index + 1) of \(all.count), \(all[index].title): with your two-handed grip, lay your real stick along the purple line with its tip on the purple dot, look so you can see both hands, \(hold)"
         }
         let steps = ["hold the stick in your \(leadHand.rawValue) hand only. Touch the end of the handle",
                      "touch the middle of the stick", "touch the very tip of the stick"]
@@ -48,6 +48,7 @@ extension DojoScene {
     func hideCalibrationMarkers() {
         calibrationMarker.isEnabled = false
         nearMarker.isEnabled = false
+        angleGuide.isEnabled = false
     }
 
     /// While you reach for the tip, the shinai as it would come out if the tip were at your finger.
@@ -157,6 +158,7 @@ extension DojoScene {
 
     private func stepAngle(target: SIMD3<Float>, hands: TrackedHands, dt: Float) {
         calibration.targetAge += dt
+        showAngleGuide(lead: hands.lead, target: target)
         guard let lead = hands.lead, let rear = hands.rear,
               calibration.targetAge >= Self.targetSettleTime,
               isTipOnTarget(lead: lead, rear: rear, target: target) else {
@@ -174,6 +176,21 @@ extension DojoScene {
         phase = .calibrating(progress: Int(calibration.stillness.progress * 10))
         guard calibration.stillness.isComplete else { return }
         capturePoint(lead: lead, rear: rear, target: target)
+    }
+
+    /// Shows the angle to hold. Display only: it plays no part in what gets captured.
+    private func showAngleGuide(lead: HandPoints?, target: SIMD3<Float>) {
+        guard let grip = lead?.gripFrame, let hiltInGrip = stick.hiltInGrip else {
+            angleGuide.isEnabled = false
+            return
+        }
+        let hilt = DojoScene.transform(hiltInGrip, by: grip)
+        let length = simd_distance(hilt, target)
+        guard length > 0.05 else { return }
+        angleGuide.position = (hilt + target) / 2
+        angleGuide.orientation = simd_quatf(from: [0, 1, 0], to: (target - hilt) / length)
+        angleGuide.scale = [1, length, 1]
+        angleGuide.isEnabled = true
     }
 
     private func capturePoint(lead: HandPoints, rear: HandPoints, target: SIMD3<Float>) {
