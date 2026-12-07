@@ -9,6 +9,7 @@ struct KendoFruitApp: App {
         TargetComponent.registerComponent()
         DebrisComponent.registerComponent()
         FlightComponent.registerComponent()
+        BombComponent.registerComponent()
     }
 
     var body: some SwiftUI.Scene {

@@ -7,6 +7,8 @@ import simd
 enum DojoPhase: Equatable {
     case idle
     case calibrating(progress: Int) // 0...10
+    case adjusting
+    case matching(progress: Int) // 0...10
     case countdown(secondsLeft: Int)
     case practice
     case round(secondsLeft: Int)
@@ -35,6 +37,16 @@ struct ArenaFrame {
     /// Turns the panel (which faces +Z) back toward the player.
     static let panelTurn = simd_quatf(angle: .pi / 3, axis: [0, 1, 0])
 
+    static let resultsOffset = SIMD3<Float>(0, -0.1, -1.3)
+    static let resultsScale: Float = 1.35
+    static let raisedStatsOffset = SIMD3<Float>(1.0, 0.56, -1.65)
+    static let raisedStatsScale: Float = 1.4
+    static let panelSwing: Float = 25 * .pi / 180
+    static let clockOffset = SIMD3<Float>(0, 0.38, -1.8)
+    static let statsOffset = SIMD3<Float>(1.0, 0.2, -1.65)
+    static let statsTurn = simd_quatf(angle: -.pi / 6, axis: [0, 1, 0])
+    static let statsScale: Float = 1.75
+
     var yaw: simd_quatf { simd_quatf(angle: atan2(-forward.x, -forward.z), axis: [0, 1, 0]) }
 
     func world(_ offset: SIMD3<Float>) -> SIMD3<Float> {
@@ -57,25 +69,31 @@ final class DojoScene {
         didSet { if leadHand != oldValue { stick = stick.withReach(stick.reach) } }
     }
     var showBlade = true
-    /// Off: a calibrated shinai turns with the lead hand, wrist snap included.
-    /// On: it follows the line between both hands.
-    var followBothHands = false
+    var showBackdrop = true
+    private let backdrop = SkyIsland()
+    /// Where you stood and faced when the menu was last placed.
+    private var home: ArenaFrame?
+    private let resultsAnchor = Entity()
+    /// Takes effect when the next session starts.
+    var level = Level.medium
     let isDemo: Bool
 
     var stick = StickModel.standard
     private(set) var board = ScoreBoard()
     private(set) var time: TimeInterval = 0
     var phase: DojoPhase = .idle
-    private var spawner = FruitSpawner(seed: 1)
+    private(set) var spawner = FruitSpawner(seed: 1)
     private(set) var arena: ArenaFrame?
     private(set) var head = DojoScene.fallbackHead
 
     private var rig = BladeRig()
+    private let streak = SlashStreak()
     private let shinai = DojoFactory.makeShinai()
     let calibrationMarker = DojoFactory.makeCalibrationMarker()
     /// Stays on the stick where the first calibration touch was.
     let nearMarker = DojoFactory.makeCalibrationMarker()
     var calibration = CalibrationState()
+    let angleGuide = DojoFactory.makeAngleGuide()
     let sounds = SoundPlayer()
     private var swing = SwingDetector()
     private let ring: ModelEntity?
@@ -84,6 +102,8 @@ final class DojoScene {
     private let countdownAnchor = Entity()
     private let panelAnchor = Entity()
     private var isPanelPlaced = false
+    private let clockAnchor = Entity()
+    private let statsAnchor = Entity()
     private var roundTimeLeft: Float = 0
     private var circle: PracticeCircle?
     private var safety: SafetyStatus = .safe
@@ -96,7 +116,7 @@ final class DojoScene {
         self.isDemo = isDemo
         ring = try? DojoFactory.makeRing(radius: PracticeCircle.defaultRadius)
         root.components.set(PhysicsSimulationComponent())
-        let fixtures = [shinai, calibrationMarker, nearMarker, DojoFactory.makeFloor(), countdownAnchor, panelAnchor, sounds.root]
+        let fixtures = [shinai, calibrationMarker, nearMarker, DojoFactory.makeFloor(), countdownAnchor, panelAnchor, clockAnchor, statsAnchor, angleGuide, streak.root, resultsAnchor, backdrop.root, sounds.root]
         for entity in fixtures + [ring].compactMap({ $0 }) {
             root.addChild(entity)
         }
@@ -115,6 +135,29 @@ final class DojoScene {
     func mountPanel(_ panel: Entity) {
         panelAnchor.children.removeAll()
         panelAnchor.addChild(panel)
+        SkyIsland.drawAboveSky(panel)
+    }
+
+    /// Takes the in-view clock and stats; they are positioned with the play area.
+    func mountHUD(clock: Entity, stats: Entity) {
+        clockAnchor.children.removeAll()
+        clockAnchor.addChild(clock)
+        statsAnchor.children.removeAll()
+        statsAnchor.addChild(stats)
+        SkyIsland.drawAboveSky(clock)
+        SkyIsland.drawAboveSky(stats)
+    }
+
+    /// Takes the end-of-round card; it is positioned with the play area.
+    func mountResults(_ card: Entity) {
+        resultsAnchor.children.removeAll()
+        resultsAnchor.addChild(card)
+        SkyIsland.drawAboveSky(card)
+    }
+
+    /// In front of your play space (not wherever you are looking), so dots never land on the menu.
+    var dotFrame: ArenaFrame {
+        ArenaFrame(origin: head.translation, forward: home?.forward ?? facingFrame.forward)
     }
 
     // MARK: - Commands from the control panel
@@ -162,14 +205,19 @@ final class DojoScene {
         rig = rig.updated(raw: rawBlade(hands: hands, tracker: tracker), dt: dt)
         updateShinaiVisual()
         playSwingSound(dt: dt)
+        streak.update(tip: rig.current?.tip ?? .zero, tipSpeed: isCalibrating ? 0 : tipSpeed(dt: dt), time: time)
 
         switch phase {
         case .calibrating: stepCalibration(hands: hands, dt: dt)
+        case .adjusting: stepAdjusting(hands: hands)
+        case .matching: stepDots(hands: hands, dt: dt)
         case .countdown: stepCountdown(dt: dt)
         case .practice, .round: stepGame(dt: dt)
         case .idle, .finished: break
         }
         updateSafety()
+        keepMarkersToCalibration()
+        updateBackdrop(dt: dt)
         ageDebris(dt: dt)
         publishStatus()
     }
@@ -180,7 +228,7 @@ final class DojoScene {
         }
         if case .calibrating = phase { return calibrationPreview(hands: hands) }
         // An uncalibrated stick always needs both hands.
-        let rear = stick.isCalibrated && !followBothHands ? nil : hands.rear
+        let rear = stick.isCalibrated ? nil : hands.rear
         return BladeSolver.solve(lead: hands.lead, rear: rear, stick: stick)
     }
 
@@ -192,6 +240,7 @@ final class DojoScene {
             request.map(spawn)
         }
         flyTargets()
+        showTrailWhenReaching(dt: dt)
         if let sweep = rig.sweep { cutTargets(from: sweep.from, to: sweep.to, dt: dt) }
         guard case .round = phase else { return }
         roundTimeLeft -= dt
@@ -208,7 +257,7 @@ final class DojoScene {
         clearTargets()
         hideCalibrationMarkers()
         board = ScoreBoard()
-        spawner = FruitSpawner(seed: UInt64.random(in: 0...UInt64.max))
+        spawner = FruitSpawner(seed: UInt64.random(in: 0...UInt64.max), level: level)
         // The play area is chosen when the countdown ends, not now: you are probably still looking
         // at the panel you just pressed.
         circle = nil
@@ -248,6 +297,19 @@ final class DojoScene {
         arena = frame
         circle = PracticeCircle(center: frame.origin)
         placePanel(relativeTo: frame)
+        placeHUD(relativeTo: frame)
+    }
+
+    /// Fixed in the room, beyond the strike points and clear of the fruit's flight.
+    private func placeHUD(relativeTo frame: ArenaFrame) {
+        clockAnchor.position = frame.world(ArenaFrame.clockOffset)
+        clockAnchor.orientation = frame.yaw
+        // With fruit coming from the right, the stats sit higher, above its flight.
+        statsAnchor.position = frame.world(spawner.level.usesSides ? ArenaFrame.raisedStatsOffset
+                                                                   : ArenaFrame.statsOffset)
+        statsAnchor.orientation = frame.yaw * ArenaFrame.statsTurn
+        statsAnchor.scale = SIMD3(repeating: spawner.level.usesSides ? ArenaFrame.raisedStatsScale
+                                                                       : ArenaFrame.statsScale)
     }
 
     /// Keeps the countdown number in view, so you can see where the area will land.
@@ -266,12 +328,24 @@ final class DojoScene {
     }
 
     private func placePanel(relativeTo frame: ArenaFrame) {
-        panelAnchor.position = frame.world(ArenaFrame.panelOffset)
-        panelAnchor.orientation = frame.yaw * ArenaFrame.panelTurn
+        home = frame
+        backdrop.place(origin: frame.origin, yaw: frame.yaw)
+        resultsAnchor.position = frame.world(ArenaFrame.resultsOffset)
+        resultsAnchor.orientation = frame.yaw
+        resultsAnchor.scale = SIMD3(repeating: ArenaFrame.resultsScale)
+        // With fruit coming from the left, the menu moves further round, out of its way.
+        let swing = spawner.level.usesSides ? ArenaFrame.panelSwing : 0
+        let turn = simd_quatf(angle: swing, axis: [0, 1, 0])
+        panelAnchor.position = frame.world(turn.act(ArenaFrame.panelOffset))
+        panelAnchor.orientation = frame.yaw * turn * ArenaFrame.panelTurn
     }
 
     func record(_ cut: CutResult) {
         board = board.recording(cut)
+    }
+
+    func recordBomb() {
+        board = board.recordingBomb()
     }
 
     func recordMiss() {
@@ -285,7 +359,7 @@ final class DojoScene {
     // MARK: - Visuals and housekeeping
 
     private func updateShinaiVisual() {
-        guard showBlade, let pose = rig.current else {
+        guard showBlade || phase == .adjusting, phase != .finished, let pose = rig.current else {
             shinai.isEnabled = false
             return
         }
@@ -295,8 +369,50 @@ final class DojoScene {
         DojoFactory.layOutShinai(shinai, reach: pose.length, handle: stick.handleLength)
     }
 
+    private var isCalibrating: Bool {
+        switch phase {
+        case .calibrating, .adjusting, .matching: true
+        case .idle, .countdown, .practice, .round, .finished: false
+        }
+    }
+
+    /// A calibration dot can never be left floating once its step is over.
+    private func keepMarkersToCalibration() {
+        switch phase {
+        case .calibrating, .matching: break
+        case .idle, .adjusting, .countdown, .practice, .round, .finished: hideCalibrationMarkers()
+        }
+    }
+
+    private func updateBackdrop(dt: Float) {
+        // Between sessions there is no practice circle, so measure from where the menu was placed.
+        let status = circle == nil
+            ? home.map { PracticeCircle(center: $0.origin).status(head: head.translation) } ?? .safe
+            : safety
+        let target = showBackdrop ? Backdrop.opacity(isCalibrating: isCalibrating, safety: status) : 0
+        backdrop.update(target: target, time: time, dt: dt)
+    }
+
+    private func tipSpeed(dt: Float) -> Float {
+        rig.sweep.map { simd_distance($0.from.tip, $0.to.tip) / dt } ?? 0
+    }
+
+    /// The path of the next fruit lights up only while you are going for it.
+    private func showTrailWhenReaching(dt: Float) {
+        let reaching = rig.current.map {
+            Reach.isReaching($0, head: head.translation, tipSpeed: tipSpeed(dt: dt))
+        } ?? false
+        let flights = liveTargets()
+            .filter { !$0.components.has(BombComponent.self) }
+            .compactMap { $0.components[FlightComponent.self] }
+        let next = flights.min { $0.launchTime < $1.launchTime }
+        flights.forEach { $0.trail.isEnabled = reaching && $0.launchTime == next?.launchTime }
+    }
+
     private func playSwingSound(dt: Float) {
         if case .calibrating = phase { return }
+        if phase == .adjusting { return }
+        if case .matching = phase { return }
         guard let sweep = rig.sweep else {
             swing = SwingDetector()
             return
@@ -331,14 +447,17 @@ final class DojoScene {
         }
     }
 
-    /// Whole fruit still flying toward you.
+    /// Fruit and bombs still flying toward you.
     func liveTargets() -> [Entity] {
-        root.children.filter { $0.components[TargetComponent.self]?.isPiece == false }
+        root.children.filter { $0.components.has(FlightComponent.self) }
     }
 
     func clearTargets() {
         root.children
-            .filter { $0.components.has(TargetComponent.self) || $0.components.has(DebrisComponent.self) }
+            .filter { entity in
+                entity.components.has(TargetComponent.self) || entity.components.has(DebrisComponent.self)
+                    || entity.components.has(BombComponent.self)
+            }
             .forEach { $0.removeFromParent() }
     }
 

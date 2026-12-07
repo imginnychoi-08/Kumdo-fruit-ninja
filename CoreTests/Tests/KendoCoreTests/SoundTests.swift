@@ -23,3 +23,13 @@ struct SwingDetectorTests {
         #expect(heard == [false, true, false, false, false, false, true])
     }
 }
+
+struct ChopSoundTests {
+    @Test("cuts and swings hit sharply and die away, like a chop",
+          arguments: [SoundEffect.slice, SoundEffect.swing])
+    func frontLoaded(effect: SoundEffect) {
+        let samples = SoundSynth.samples(for: effect)
+        func energy(_ part: ArraySlice<Float>) -> Float { part.reduce(0) { $0 + $1 * $1 } }
+        #expect(energy(samples.prefix(samples.count / 4)) > 0.85 * energy(samples[...]))
+    }
+}

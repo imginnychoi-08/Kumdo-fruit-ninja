@@ -37,6 +37,12 @@ nonisolated enum SurfaceShape: Sendable, Equatable {
         }
     }
 
+    var center: SIMD3<Float> {
+        switch self {
+        case let .ellipsoid(center, _), let .cylinder(center, _, _), let .box(center, _): center
+        }
+    }
+
     func translated(by offset: SIMD3<Float>) -> SurfaceShape {
         switch self {
         case let .ellipsoid(center, radii): .ellipsoid(center: center + offset, radii: radii)
@@ -103,7 +109,7 @@ nonisolated struct TargetBody: Sendable {
     /// Render geometry with smooth normals on curved skin and flat cut faces.
     func geometry() -> ShardGeometry {
         let surface = surface
-        return polyhedron.shardGeometry { surface.normal(at: $0) }
+        return polyhedron.shardGeometry(surfaceCenter: surface.center) { surface.normal(at: $0) }
     }
 
     private func piece(_ part: Polyhedron, cut: Plane) -> SlicedPiece {

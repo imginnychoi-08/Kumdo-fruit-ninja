@@ -8,6 +8,12 @@ struct FlightComponent: Component {
     let zone: StrikeZone
     let launchTime: TimeInterval
     let ring: Entity
+    let trail: Entity
+}
+
+/// A flying bomb: cut it and you lose points.
+struct BombComponent: Component {
+    static let radius: Float = 0.062
 }
 
 /// Something the blade can cut: a flying fruit or a falling piece of one.
@@ -36,14 +42,12 @@ enum DojoFactory {
 
     /// Index 0 is the skin, index 1 the fresh cut face (matching `FaceKind` raw values).
     static func materials(for kind: FruitKind) -> [any RealityKit.Material] {
-        var skin = PhysicallyBasedMaterial()
-        skin.baseColor = .init(tint: color(kind.skinColor))
-        skin.roughness = kind == .apple || kind == .plum ? 0.25 : 0.55
-        skin.specular = 0.5
-        var flesh = PhysicallyBasedMaterial()
-        flesh.baseColor = .init(tint: color(kind.fleshColor))
-        flesh.roughness = 0.75
-        flesh.specular = 0.6
+        let textures = FruitTextures.textures(for: kind)
+        var skin = FruitDecorations.gloss(color(kind.skinColor), roughness: kind == .kiwi || kind == .coconut ? 0.5 : 0.18)
+        if let textures { skin.baseColor = .init(tint: .white, texture: textures.skin) }
+        // Unlit, so the inside stays bright and juicy whatever the room's lighting.
+        var flesh = UnlitMaterial(color: color(kind.fleshColor))
+        if let textures { flesh.color = .init(tint: .white, texture: textures.flesh) }
         return [skin, flesh]
     }
 
@@ -55,6 +59,7 @@ enum DojoFactory {
         var descriptor = MeshDescriptor(name: "cut")
         descriptor.positions = MeshBuffers.Positions(geometry.positions)
         descriptor.normals = MeshBuffers.Normals(geometry.normals)
+        descriptor.textureCoordinates = MeshBuffers.TextureCoordinates(geometry.uvs)
         descriptor.primitives = .triangles(geometry.indices)
         descriptor.materials = .perFace(geometry.triangleKinds.map(\.rawValue))
         return try MeshResource.generate(from: [descriptor])
@@ -67,7 +72,8 @@ enum DojoFactory {
         let entity = ModelEntity(mesh: try mesh(from: body.geometry()), materials: materials(for: kind))
         entity.name = kind.title
         entity.components.set(TargetComponent(kind: kind, body: body, isPiece: false, birthTime: time, cutDepth: 0))
-        decorations(for: kind).forEach { entity.addChild($0) }
+        (FruitDecorations.surface(for: kind, on: body) + FruitDecorations.crown(for: kind))
+            .forEach { entity.addChild($0) }
         return entity
     }
 
@@ -76,35 +82,9 @@ enum DojoFactory {
         let geometry = body.geometry()
         let entity = ModelEntity(mesh: try mesh(from: geometry), materials: materials(for: kind))
         addDynamicBody(to: entity, geometry: geometry)
+        FruitDecorations.surface(for: kind, on: body).forEach { entity.addChild($0) }
         entity.components.set(TargetComponent(kind: kind, body: body, isPiece: true, birthTime: time, cutDepth: cutDepth))
         return entity
-    }
-
-    /// Stems and leaves, so whole fruit is recognisable. They drop away when it is cut.
-    private static func decorations(for kind: FruitKind) -> [Entity] {
-        let top = kind.radii.y
-        let leaf = UnlitMaterial(color: UIColor(red: 0.2, green: 0.55, blue: 0.15, alpha: 1))
-        func stem() -> Entity {
-            let entity = ModelEntity(mesh: .generateCylinder(height: 0.025, radius: 0.004),
-                                     materials: [UnlitMaterial(color: .brown)])
-            entity.position = [0, top + 0.01, 0]
-            return entity
-        }
-        switch kind {
-        case .apple, .watermelon, .peach, .plum:
-            return [stem()]
-        case .strawberry:
-            return (0..<5).map { i in
-                let angle = Float(i) / 5 * 2 * .pi
-                let sepal = ModelEntity(mesh: .generateBox(width: 0.032, height: 0.004, depth: 0.012, cornerRadius: 0.002),
-                                        materials: [leaf])
-                sepal.orientation = simd_quatf(angle: angle, axis: [0, 1, 0])
-                sepal.position = [cos(angle) * 0.014, top, -sin(angle) * 0.014]
-                return sepal
-            }
-        case .orange, .lemon, .kiwi:
-            return []
-        }
     }
 
     private static func addDynamicBody(to entity: ModelEntity, geometry: ShardGeometry) {
@@ -136,22 +116,39 @@ enum DojoFactory {
     private static let guardOffset: Float = 0.07
     private static let tipCapLength: Float = 0.06
 
-    /// A shinai along +Y with its origin at the stick hand. `layOutShinai` sets its length.
+    private static let edgeRadius: Float = 0.0016
+    /// Each part of the shinai and how wide it is.
+    private static let shinaiParts: [(name: String, radius: Float)] = [
+        ("handle", 0.017), ("guard", 0.045), ("slats", 0.014), ("binding", 0.018), ("cap", 0.016),
+    ]
+
+    /// A shinai along +Y with its origin at the stick hand, drawn as bright outlines around a barely
+    /// there body. `layOutShinai` sets its length.
     static func makeShinai() -> Entity {
-        func material(_ color: UIColor) -> UnlitMaterial {
-            var material = UnlitMaterial(color: color)
-            material.blending = .transparent(opacity: 0.85)
-            return material
-        }
-        let leather = material(UIColor(red: 0.93, green: 0.9, blue: 0.82, alpha: 1))
-        let bamboo = material(UIColor(red: 0.85, green: 0.68, blue: 0.35, alpha: 1))
-        let dark = material(UIColor(red: 0.25, green: 0.12, blue: 0.05, alpha: 1))
+        let ink = UIColor(red: 0.97, green: 0.95, blue: 0.88, alpha: 1)
+        let line = UnlitMaterial(color: ink)
+        var glass = UnlitMaterial(color: ink)
+        glass.blending = .transparent(opacity: 0.08)
         let shinai = Entity()
-        for (name, radius, paint) in [("handle", Float(0.018), leather), ("guard", 0.045, dark),
-                                      ("bamboo", 0.013, bamboo), ("cap", 0.015, leather)] {
-            let part = ModelEntity(mesh: .generateCylinder(height: 1, radius: radius), materials: [paint])
+        for (name, radius) in shinaiParts {
+            let part = Entity()
             part.name = name
+            part.addChild(ModelEntity(mesh: .generateCylinder(height: 1, radius: radius), materials: [glass]))
+            for quarter in 0..<4 {
+                let angle = Float(quarter) * .pi / 2
+                let edge = ModelEntity(mesh: .generateCylinder(height: 1, radius: edgeRadius), materials: [line])
+                edge.position = [cos(angle) * radius, 0, sin(angle) * radius]
+                part.addChild(edge)
+            }
             shinai.addChild(part)
+            // Rims at both ends of the part.
+            for end in ["start", "end"] {
+                guard let rim = try? makeRing(radius: radius, width: edgeRadius * 2) else { continue }
+                rim.name = "\(name)-\(end)"
+                rim.model?.materials = [line]
+                rim.isEnabled = true
+                shinai.addChild(rim)
+            }
         }
         shinai.isEnabled = false
         return shinai
@@ -163,26 +160,40 @@ enum DojoFactory {
             guard let part = shinai.findEntity(named: name) else { return }
             part.position = [0, (start + end) / 2, 0]
             part.scale = [1, end - start, 1]
+            shinai.findEntity(named: "\(name)-start")?.position = [0, start, 0]
+            shinai.findEntity(named: "\(name)-end")?.position = [0, end, 0]
         }
+        let blade = guardOffset + 0.012
+        let binding = reach - (reach - blade) / 3
         place("handle", from: -(handle ?? min(handleLength, reach * 0.35)), to: guardOffset)
-        place("guard", from: guardOffset, to: guardOffset + 0.012)
-        place("bamboo", from: guardOffset, to: reach - tipCapLength)
+        place("guard", from: guardOffset, to: blade)
+        place("slats", from: blade, to: reach - tipCapLength)
+        place("binding", from: binding, to: binding + 0.025)
         place("cap", from: reach - tipCapLength, to: reach)
+    }
+
+    /// A faint line from your stick hand to the dot: lay the real stick along it.
+    static func makeAngleGuide() -> ModelEntity {
+        var material = UnlitMaterial(color: Theme.accent)
+        material.blending = .transparent(opacity: 0.45)
+        let entity = ModelEntity(mesh: .generateCylinder(height: 1, radius: 0.006), materials: [material])
+        entity.isEnabled = false
+        return entity
     }
 
     /// Where you should touch the stick's tip during calibration.
     static func makeCalibrationMarker() -> ModelEntity {
         let entity = ModelEntity(mesh: .generateSphere(radius: 0.015),
-                                 materials: [UnlitMaterial(color: .systemYellow)])
+                                 materials: [UnlitMaterial(color: Theme.accent)])
         entity.isEnabled = false
         return entity
     }
 
     static func ringMaterial(for status: SafetyStatus) -> UnlitMaterial {
         let color: UIColor = switch status {
-        case .safe: UIColor(red: 0.4, green: 0.85, blue: 1, alpha: 1)
+        case .safe: Theme.accent
         case .nearEdge: .systemOrange
-        case .outside: .systemRed
+        case .outside: Theme.alert
         }
         var material = UnlitMaterial(color: color)
         material.blending = .transparent(opacity: 0.6)
@@ -216,9 +227,10 @@ enum DojoFactory {
     }
 
     /// An upright ring at the strike point. It closes onto the fruit as the moment to cut arrives.
-    static func makeTimingRing(radius: Float, time: TimeInterval, lifetime: TimeInterval) throws -> Entity {
-        let ring = try makeRing(radius: radius, width: 0.008)
-        ring.model?.materials = [UnlitMaterial(color: .white)]
+    static func makeTimingRing(radius: Float, color: UIColor = .white, time: TimeInterval,
+                               lifetime: TimeInterval) throws -> Entity {
+        let ring = try makeRing(radius: radius, width: 0.005)
+        ring.model?.materials = [UnlitMaterial(color: color)]
         ring.orientation = simd_quatf(angle: .pi / 2, axis: [1, 0, 0])
         ring.isEnabled = true
         let wrapper = Entity()
@@ -230,7 +242,7 @@ enum DojoFactory {
     /// A big "3", "2" or "1" facing you before a session starts.
     static func makeCountdownNumber(_ number: Int) -> Entity {
         let mesh = MeshResource.generateText("\(number)", extrusionDepth: 0.01,
-                                             font: .systemFont(ofSize: 0.3, weight: .heavy))
+                                             font: .systemFont(ofSize: 0.3, weight: .light))
         let entity = ModelEntity(mesh: mesh, materials: [UnlitMaterial(color: .white)])
         entity.position = -mesh.bounds.center
         let wrapper = Entity()
@@ -239,16 +251,45 @@ enum DojoFactory {
         return wrapper
     }
 
-    /// "Perfect! +240", floating up from a cut and always facing you.
+    /// "Perfect! +240" in a see-through bubble, floating up from a cut and always facing you.
     static func makePopup(_ text: String, color: UIColor, time: TimeInterval) -> Entity {
         let mesh = MeshResource.generateText(text, extrusionDepth: 0.002,
-                                             font: .systemFont(ofSize: 0.045, weight: .heavy))
-        let entity = ModelEntity(mesh: mesh, materials: [UnlitMaterial(color: color)])
-        entity.position = -mesh.bounds.center
+                                             font: .systemFont(ofSize: 0.045, weight: .regular))
+        let label = ModelEntity(mesh: mesh, materials: [UnlitMaterial(color: Theme.ink)])
+        label.position = -mesh.bounds.center + [0, 0, 0.004]
+        let size = mesh.bounds.extents
+        let height = size.y + 0.035
+        var glass = UnlitMaterial(color: color)
+        glass.blending = .transparent(opacity: 0.55)
+        let bubble = ModelEntity(mesh: .generatePlane(width: size.x + 0.05, height: height,
+                                                      cornerRadius: height / 2),
+                                 materials: [glass])
         let wrapper = Entity()
-        wrapper.addChild(entity)
+        wrapper.addChild(bubble)
+        wrapper.addChild(label)
         wrapper.components.set(BillboardComponent())
         wrapper.components.set(DebrisComponent(birthTime: time, lifetime: 0.9))
         return wrapper
+    }
+
+    /// A purple strip showing the way a fruit will come.
+    static func makeTrail(along path: FlightPath, time: TimeInterval) throws -> Entity {
+        let segments = 24
+        let positions = path.ribbon(width: 0.025, drop: 0.09, segments: segments)
+        var indices: [UInt32] = []
+        for i in 0..<segments {
+            let a = UInt32(2 * i), b = a + 1, c = a + 2, d = a + 3
+            indices += [a, c, b, b, c, d]
+            indices += [a, b, c, b, d, c] // both sides
+        }
+        var descriptor = MeshDescriptor(name: "trail")
+        descriptor.positions = MeshBuffers.Positions(positions)
+        descriptor.primitives = .triangles(indices)
+        var material = UnlitMaterial(color: Theme.accent)
+        material.blending = .transparent(opacity: 0.55)
+        let trail = ModelEntity(mesh: try MeshResource.generate(from: [descriptor]), materials: [material])
+        trail.components.set(DebrisComponent(birthTime: time,
+                                             lifetime: TimeInterval(path.duration + FlightPath.graceAfterStrike)))
+        return trail
     }
 }

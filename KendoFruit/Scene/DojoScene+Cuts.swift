@@ -15,6 +15,8 @@ extension DojoScene {
     static let recutDelay: TimeInterval = 0.25
     static let pieceSeparationSpeed: Float = 0.6
     static let bladeCarry: Float = 0.12
+    /// Radians per second.
+    static let revealSpin: Float = 4
     /// Halves of halves of halves... stop here.
     static let maximumCutDepth = 3
     static let pieceBonus = 10
@@ -24,22 +26,31 @@ extension DojoScene {
     func spawn(_ request: SpawnRequest) {
         guard let arena else { return }
         let jitter = SIMD3(request.jitter.x, request.jitter.y, 0)
-        let path = FlightPath(start: arena.world(request.zone.launchOffset),
-                              strike: arena.world(request.zone.strikeOffset(reach: stick.reach) + jitter),
-                              duration: FlightPath.standardDuration)
+        let lane = request.lane
+        let strike = request.zone.strikeOffset(reach: stick.reach) + jitter
+        let path = FlightPath(start: arena.world(lane.turned(request.zone.launchOffset)),
+                              strike: arena.world(lane.turned(strike)),
+                              duration: spawner.level.flightDuration)
+        // The ring and fruit face back down their own lane.
+        let facing = arena.yaw * simd_quatf(angle: lane.angle, axis: [0, 1, 0])
         let body = request.kind.makeBody()
         do {
-            let entity = try DojoFactory.makeTarget(kind: request.kind, body: body, time: time)
+            let entity = request.isBomb ? DojoFactory.makeBomb()
+                : try DojoFactory.makeTarget(kind: request.kind, body: body, time: time)
             let ring = try DojoFactory.makeTimingRing(
-                radius: body.boundingRadius + 0.012, time: time,
+                radius: (request.isBomb ? BombComponent.radius : body.boundingRadius) + 0.012,
+                color: request.isBomb ? .systemRed : .white, time: time,
                 lifetime: TimeInterval(path.duration + FlightPath.graceAfterStrike))
+            let trail = try DojoFactory.makeTrail(along: path, time: time)
             ring.position = path.strike
-            ring.orientation = arena.yaw
+            ring.orientation = facing
             entity.position = path.start
-            entity.orientation = arena.yaw * simd_quatf(angle: request.roll, axis: [0, 0, 1])
-            entity.components.set(FlightComponent(path: path, zone: request.zone, launchTime: time, ring: ring))
+            entity.orientation = facing * simd_quatf(angle: request.roll, axis: [0, 0, 1])
+            entity.components.set(FlightComponent(path: path, zone: request.zone, launchTime: time, ring: ring, trail: trail))
             root.addChild(entity)
             root.addChild(ring)
+            trail.isEnabled = false
+            root.addChild(trail)
             sounds.play(.launch, at: path.start)
         } catch {
             Self.logger.error("Spawn failed: \(error.localizedDescription)")
@@ -52,9 +63,12 @@ extension DojoScene {
             guard let flight = entity.components[FlightComponent.self] else { continue }
             let elapsed = Float(time - flight.launchTime)
             guard !flight.path.hasPassed(at: elapsed) else {
-                showPopup("Missed", color: .systemRed, at: flight.path.strike)
                 flight.ring.removeFromParent()
+                flight.trail.removeFromParent()
                 entity.removeFromParent()
+                // Letting a bomb go by is the right thing to do.
+                guard !entity.components.has(BombComponent.self) else { continue }
+                showPopup("Missed", color: Theme.alert, at: flight.path.strike)
                 recordMiss()
                 sounds.play(.miss, at: flight.path.strike)
                 continue
@@ -68,6 +82,7 @@ extension DojoScene {
     /// The soonest fruit still to be cut: seconds until its strike moment, and where that is.
     func nextStrike() -> (secondsLeft: Float, point: SIMD3<Float>)? {
         liveTargets()
+            .filter { !$0.components.has(BombComponent.self) }
             .compactMap { $0.components[FlightComponent.self] }
             .map { (secondsLeft: $0.path.duration - Float(time - $0.launchTime), point: $0.path.strike) }
             .min { $0.secondsLeft < $1.secondsLeft }
@@ -76,6 +91,7 @@ extension DojoScene {
     // MARK: - Cutting
 
     func cutTargets(from previous: BladePose, to current: BladePose, dt: Float) {
+        hitBombs(from: previous, to: current, dt: dt)
         let candidates = root.children.filter { entity in
             guard let target = entity.components[TargetComponent.self] else { return false }
             return !target.isPiece
@@ -99,13 +115,42 @@ extension DojoScene {
             guard slice(entity, target: target, hit: hit, worldFromLocal: worldFromLocal,
                         localFromWorld: localFromWorld) else { continue }
             sounds.play(.slice, at: hit.point)
+            splash(DojoFactory.color(target.kind.fleshColor), at: hit.point)
             if target.isPiece {
                 recordBonus(Self.pieceBonus)
             } else if let flight = entity.components[FlightComponent.self] {
                 flight.ring.removeFromParent()
+                flight.trail.removeFromParent()
                 score(target: target, flight: flight, at: hit.point, speed: speed, alignment: alignment)
             }
         }
+    }
+
+    /// Any fast touch sets a bomb off, edge-first or not.
+    private func hitBombs(from previous: BladePose, to current: BladePose, dt: Float) {
+        for entity in liveTargets() where entity.components.has(BombComponent.self) {
+            let centre = entity.position(relativeTo: root)
+            let bounds = BoundingSphere(center: centre, radius: BombComponent.radius)
+            let hit = SweptBlade.firstHit(from: previous, to: current, dt: dt, bounds: bounds,
+                                          bladeRadius: Self.bladeHitRadius) { point in
+                simd_distance(point, centre) - BombComponent.radius
+            }
+            guard let hit, simd_length(hit.velocity) >= Self.minimumCutSpeed else { continue }
+            entity.components[FlightComponent.self]?.ring.removeFromParent()
+            entity.components[FlightComponent.self]?.trail.removeFromParent()
+            entity.removeFromParent()
+            recordBomb()
+            splash(.systemOrange, at: centre, isExplosion: true)
+            splash(.darkGray, at: centre, isExplosion: true)
+            sounds.play(.explosion, at: centre)
+            showPopup("Bomb! -\(ScoreBoard.bombPenalty)", color: Theme.alert, at: centre)
+        }
+    }
+
+    private func splash(_ color: UIColor, at point: SIMD3<Float>, isExplosion: Bool = false) {
+        let burst = DojoFactory.makeSplash(color: color, isExplosion: isExplosion, time: time)
+        burst.position = point
+        root.addChild(burst)
     }
 
     /// Splits the entity in two along the swing. Returns false (and leaves it untouched) if it can't.
@@ -129,7 +174,9 @@ extension DojoScene {
                 pieceEntity.orientation = orientation
                 let push = worldPlane.normal * side * Self.pieceSeparationSpeed
                 let linear = inheritedVelocity + push + hit.velocity * Self.bladeCarry
-                let spin = simd_cross(hit.bladeDirection, worldPlane.normal) * side * 3
+                // Each half turns its cut face toward you, so you see the inside as it falls.
+                let face = -worldPlane.normal * side
+                let spin = simd_cross(face, simd_normalize(head.translation - hit.point)) * Self.revealSpin
                 pieceEntity.components.set(PhysicsMotionComponent(linearVelocity: linear, angularVelocity: spin))
                 return pieceEntity
             }
@@ -151,9 +198,9 @@ extension DojoScene {
         record(cut)
         if timing == .perfect { sounds.play(.perfect, at: point) }
         let color: UIColor = switch timing {
-        case .perfect: .systemYellow
-        case .good: .systemGreen
-        case .early, .late: .white
+        case .perfect: Theme.accent
+        case .good: Theme.accent.withAlphaComponent(0.6)
+        case .early, .late: .darkGray
         }
         showPopup("\(timing.title) +\(points) \(flight.zone.title)", color: color, at: point)
     }

@@ -99,6 +99,8 @@ final class StickTracker {
         return HandPoints(wrist: position(.wrist),
                           indexKnuckle: position(.indexFingerKnuckle),
                           littleKnuckle: position(.littleFingerKnuckle),
-                          indexTip: position(.indexFingerTip))
+                          indexTip: position(.indexFingerTip),
+                          orientation: simd_quatf(anchor.originFromAnchorTransform),
+                          thumbTip: position(.thumbTip))
     }
 }

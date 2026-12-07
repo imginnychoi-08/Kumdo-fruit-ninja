@@ -12,7 +12,7 @@ enum DemoSwing {
                      head: simd_float4x4, reach: Float) -> BladePose {
         let forward = flatForward(of: head)
         let right = simd_cross(forward, [0, 1, 0])
-        let base = head.translation + forward * StrikeZone.handsForward + [0, -0.3, 0]
+        let base = head.translation + forward * (StrikeZone.handsForward + StrikeZone.reachOut) + [0, -0.3, 0]
         let sideways = next.map { simd_dot($0.point - base, right) } ?? 0
         let hilt = base + right * sideways
         var angle = raisedAngle // radians above the forward direction

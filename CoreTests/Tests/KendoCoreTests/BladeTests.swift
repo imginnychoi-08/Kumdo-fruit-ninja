@@ -166,74 +166,112 @@ struct BladeSolverTests {
     }
 }
 
-struct TwoHandCalibrationTests {
-    private let lead = fist(at: [0, 1.2, -0.4], along: [0, 0, -1])
-    private let rear = fist(at: [0, 1.16, -0.18], along: [0, 0, -1])
+struct AnglePullTests {
+    /// Level, straight ahead, in the grip frame.
+    private let stick = StickModel(reach: 0.9, hiltInGrip: .zero, tipInGrip: [0, 0, -0.9], handleLength: 0.2)
 
-    /// One-handed touches said the stick runs straight ahead; in the playing grip it points up.
-    private func refinedStick() throws -> (StickModel, SIMD3<Float>) {
-        let touched = try calibratedStick(lead, tip: lead.gripCenter + [0, 0, -0.9])
-        let target = lead.gripCenter + simd_normalize(SIMD3<Float>(0.1, 0.4, -1)) * 0.9
-        return (touched.fitted(to: [try touched.sample(lead: lead, rear: rear, target: target)]), target)
+    @Test("pulling the middle of the shinai down tilts it by the same angle")
+    func pullsDown() throws {
+        let grabbed = AnglePull().updated(pinch: [0, 0, -0.5], stick: stick)
+        let pulled = grabbed.pull.updated(pinch: [0, -0.1, -0.5], stick: grabbed.stick)
+        let tip = try #require(pulled.stick.tipInGrip)
+        #expect(simd_distance(tip, simd_normalize([0, -0.1, -0.5]) * 0.9) < 1e-4)
+        #expect(pulled.stick.reach == stick.reach)
+        #expect(pulled.stick.hiltInGrip == stick.hiltInGrip)
+        #expect(pulled.stick.handleLength == stick.handleLength)
     }
 
-    @Test("with the tip on the dot, the blade points at the dot")
-    func pointsAtTarget() throws {
-        let (stick, target) = try refinedStick()
-        let blade = try #require(BladeSolver.solve(lead: lead, rear: rear, stick: stick))
-        #expect(simd_distance(blade.tip, target) < 0.01)
-        #expect(abs(blade.length - stick.reach) < 1e-4)
+    @Test("a pinch away from the shinai never moves it, even if dragged onto it")
+    func ignoresDistantPinch() {
+        let first = AnglePull().updated(pinch: [0.5, 0, -0.5], stick: stick)
+        let second = first.pull.updated(pinch: [0, -0.1, -0.5], stick: first.stick)
+        #expect(second.stick == stick)
+        #expect(!second.pull.isHolding)
     }
 
-    @Test("the blade turns with the line between the hands, even if the lead wrist does not")
-    func followsBothHands() throws {
-        let (stick, _) = try refinedStick()
-        let before = try #require(BladeSolver.solve(lead: lead, rear: rear, stick: stick))
-        let raised = fist(at: [0, 1.06, -0.18], along: [0, 0, -1])
-        let after = try #require(BladeSolver.solve(lead: lead, rear: raised, stick: stick))
-        #expect(after.tip.y > before.tip.y + 0.1)
+    @Test("letting go keeps the new angle, and the next pull starts from it")
+    func release() {
+        let a = AnglePull().updated(pinch: [0, 0, -0.5], stick: stick)
+        let b = a.pull.updated(pinch: [0, -0.1, -0.5], stick: a.stick)
+        let c = b.pull.updated(pinch: nil, stick: b.stick)
+        let d = c.pull.updated(pinch: [0, -0.1, -0.5], stick: c.stick)
+        #expect(c.stick == b.stick)
+        #expect(d.pull.isHolding)
+        #expect(d.stick == b.stick)
     }
 
-    @Test("without the rear hand it falls back to the lead hand, matching the playing grip")
-    func fallback() throws {
-        let (stick, target) = try refinedStick()
-        let blade = try #require(BladeSolver.solve(lead: lead, rear: nil, stick: stick))
-        #expect(simd_distance(blade.tip, target) < 0.01)
+    @Test("an uncalibrated stick cannot be pulled")
+    func uncalibrated() {
+        #expect(!AnglePull().updated(pinch: [0, 0, -0.5], stick: .standard).pull.isHolding)
     }
 
-    @Test("a dot at the wrong distance means the tip is not on it")
-    func rejectsWrongDistance() throws {
-        let stick = try calibratedStick(lead, tip: lead.gripCenter + [0, 0, -0.9])
-        let near = lead.gripCenter + [0, 0, -0.4]
-        #expect(!stick.canRefine(lead: lead, rear: rear, target: near))
-        #expect(throws: CalibrationError.self) { try stick.sample(lead: lead, rear: rear, target: near) }
+    @Test("pinch closes tighter than it opens")
+    func pinchHysteresis() {
+        func hand(gap: Float) -> HandPoints {
+            HandPoints(wrist: .zero, indexKnuckle: .zero, littleKnuckle: .zero, indexTip: .zero, thumbTip: [gap, 0, 0])
+        }
+        #expect(hand(gap: 0.01).pinch(holding: false) != nil)
+        #expect(hand(gap: 0.03).pinch(holding: false) == nil)
+        #expect(hand(gap: 0.03).pinch(holding: true) != nil)
+        #expect(hand(gap: 0.05).pinch(holding: true) == nil)
+    }
+}
+
+struct DotMatchingTests {
+    private let hand = HandPoints(wrist: [0, 0, 0.06], indexKnuckle: [0.03, 0, -0.03],
+                                  littleKnuckle: [-0.03, 0, -0.03], indexTip: [0.03, 0, -0.1],
+                                  orientation: simd_quatf(angle: 0, axis: [1, 0, 0]))
+    private let stick = StickModel(reach: 0.9, hiltInGrip: .zero, tipInGrip: [0, 0, -0.9], handleLength: 0.2)
+
+    /// A dot `distance` from the hand, tilted `y` upward and `x` sideways per metre forward.
+    private func dot(x: Float = 0, y: Float = 0, distance: Float = 0.9) -> SIMD3<Float> {
+        hand.gripCenter + simd_normalize([x, y, -1]) * distance
     }
 
-    @Test("errors that lean opposite ways at different checkpoints cancel out")
+    @Test("with the tip on a dot, the shinai turns to point at it")
+    func matchesDot() throws {
+        let aim = try #require(stick.aim(lead: hand, at: dot(y: 0.1)))
+        let blade = try #require(BladeSolver.solve(lead: hand, rear: nil, stick: stick.fitted(to: [aim])))
+        #expect(simd_distance(blade.tip, dot(y: 0.1)) < 1e-4)
+        #expect(abs(blade.length - 0.9) < 1e-4)
+    }
+
+    @Test("opposite errors at two dots cancel out")
     func averages() throws {
-        let touched = try calibratedStick(lead, tip: lead.gripCenter + [0, 0, -0.9])
-        let samples = try [Float(-0.1), 0.1].map {
-            try touched.sample(lead: lead, rear: rear, target: lead.gripCenter + [$0, 0, -0.9])
-        }
-        let stick = touched.fitted(to: samples)
-        let blade = try #require(BladeSolver.solve(lead: lead, rear: rear, stick: stick))
-        #expect(abs(blade.direction.x) < 0.005)
-        // Each checkpoint disagrees with the average by about atan(0.1 / 0.9).
-        #expect(abs(stick.spreadDegrees(of: samples) - 6.3) < 0.5)
+        let aims = try [Float(-0.1), 0.1].map { try #require(stick.aim(lead: hand, at: dot(x: $0))) }
+        let tip = try #require(stick.fitted(to: aims).tipInGrip)
+        #expect(simd_distance(tip, [0, 0, -0.9]) < 1e-4)
     }
 
-    @Test("no checkpoints leaves the stick unchanged")
-    func noSamples() throws {
-        let touched = try calibratedStick(lead, tip: lead.gripCenter + [0, 0, -0.9])
-        #expect(touched.fitted(to: []) == touched)
+    @Test("a dot only counts when the tip could really be on it", arguments: [
+        (Float(0), Float(0.9), DotFit.onDot), (0, 0.6, .tooClose), (0, 1.2, .tooFar), (0.6, 0.9, .offLine),
+    ])
+    func fit(y: Float, distance: Float, expected: DotFit) {
+        #expect(stick.fit(lead: hand, at: dot(y: y, distance: distance)) == expected)
     }
 
-    @Test("the checkpoints cover left and right, high and low, near and far")
-    func coverage() {
-        let offsets = AngleCheckpoint.allCases.map { $0.offset(reach: 0.9) }
-        for axis in 0..<3 {
-            let values = offsets.map { $0[axis] }
-            #expect(values.max()! - values.min()! >= 0.29)
-        }
+    @Test("no dots leaves the stick unchanged")
+    func noDots() {
+        #expect(stick.fitted(to: []) == stick)
+    }
+}
+
+struct HandRotationTests {
+    /// Fingers hidden behind the stick: the joints stay put while the hand itself turns.
+    private func hand(turned angle: Float) -> HandPoints {
+        HandPoints(wrist: [0, 0, 0.06], indexKnuckle: [0.03, 0, -0.02],
+                   littleKnuckle: [-0.03, 0, -0.02], indexTip: [0.03, 0, -0.08],
+                   orientation: simd_quatf(angle: angle, axis: [1, 0, 0]))
+    }
+
+    @Test("turning the hand turns the calibrated blade even when the joints don't move")
+    func rotationTurnsBlade() throws {
+        let level = hand(turned: 0)
+        let grip = try #require(level.gripFrame)
+        let stick = StickModel(reach: 0.9, hiltInGrip: .zero,
+                               tipInGrip: StickModel.local(level.gripCenter + [0, 0, -0.9], in: grip))
+        let pose = try #require(BladeSolver.solve(lead: hand(turned: .pi / 2), rear: nil, stick: stick))
+        #expect(simd_distance(pose.direction, [0, 1, 0]) < 0.001)
+        #expect(abs(pose.length - 0.9) < 0.001)
     }
 }
