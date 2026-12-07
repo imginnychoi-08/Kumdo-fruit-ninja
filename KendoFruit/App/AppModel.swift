@@ -25,6 +25,10 @@ final class AppModel {
     var followBothHands = false {
         didSet { scene.followBothHands = followBothHands }
     }
+    /// How far ahead the hands are predicted, in milliseconds.
+    var swingPredictionMilliseconds = StickTracker.defaultLookahead * 1000 {
+        didSet { tracker.predictionLookahead = swingPredictionMilliseconds / 1000 }
+    }
     /// Lead-hand-to-tip distance in centimetres, used until the stick is calibrated.
     var manualReachCentimetres = Double(StickModel.standard.reach * 100) {
         didSet { scene.setReach(Float(manualReachCentimetres) / 100) }

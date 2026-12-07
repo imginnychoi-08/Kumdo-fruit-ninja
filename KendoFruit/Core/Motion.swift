@@ -12,7 +12,7 @@ nonisolated struct OneEuroFilter: Sendable {
 
     /// A high derivative cutoff lets the speed estimate (and so the cutoff) rise within a few
     /// frames of a strike starting. Tune on device.
-    init(minCutoff: Float = 4, beta: Float = 15, derivativeCutoff: Float = 8) {
+    init(minCutoff: Float = 4, beta: Float = 15, derivativeCutoff: Float = 20) {
         self.init(minCutoff: minCutoff, beta: beta, derivativeCutoff: derivativeCutoff, value: nil, derivative: .zero)
     }
 
